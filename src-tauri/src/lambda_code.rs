@@ -220,16 +220,19 @@ mod emulator_tests {
     #[tokio::test]
     #[ignore]
     async fn fetches_and_uploads() {
-        // The SDK's HTTP client fetches a plain URL (the emulator's own page here).
+        // The SDK's HTTP client fetches a plain URL (MiniStack's health page here).
         let dir = std::env::temp_dir().join(format!("s3x-code-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let page = dir.join("page.html");
-        let n = fetch_to_file("http://127.0.0.1:4566/moto-api/", page.to_str().unwrap())
-            .await
-            .unwrap();
+        let page = dir.join("health.json");
+        let n = fetch_to_file(
+            "http://127.0.0.1:4566/_ministack/health",
+            page.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
         assert!(n > 0 && std::fs::metadata(&page).unwrap().len() == n);
         assert!(fetch_to_file(
-            "http://127.0.0.1:4566/moto-api/no-such-page",
+            "http://127.0.0.1:4566/_ministack/no-such-page",
             dir.join("x").to_str().unwrap()
         )
         .await
