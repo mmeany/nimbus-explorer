@@ -26,7 +26,12 @@ pub async fn publish(
         .send()
         .await
         .map_err(|e| {
-            if format!("{e:?}").contains("revisionId has changed") {
+            // AWS answers a stale revisionId with ConflictException; the
+            // message wording differs between AWS and emulators.
+            let stale = revision_id.is_some()
+                && e.as_service_error()
+                    .is_some_and(|s| s.is_conflict_exception());
+            if stale {
                 other("The state machine changed since this view loaded it; refresh and check the definition before publishing.")
             } else {
                 err(conn, e)
