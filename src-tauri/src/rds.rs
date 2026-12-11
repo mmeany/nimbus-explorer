@@ -774,22 +774,32 @@ pub(crate) mod emulator_tests {
         crate::sqs::emulator_tests::connect().await
     }
 
+    /// Fixture creation may only fail because the resource already exists.
+    fn created<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) {
+        if let Err(e) = r {
+            let text = format!("{e:?}");
+            assert!(text.contains("AlreadyExists"), "creating {what}: {text}");
+        }
+    }
+
     /// Creates (if missing) an Aurora PostgreSQL cluster with one writer, and a
-    /// standalone PostgreSQL instance.
+    /// standalone PostgreSQL instance. 16.9 is offered by AWS and MiniStack
+    /// for both engines (MiniStack checks versions against its own list).
     pub async fn fixtures(conn: &Connection) {
         let c = client(conn);
-        let _ = c
+        let r = c
             .create_db_cluster()
             .db_cluster_identifier("s3x-aurora")
             .engine("aurora-postgresql")
-            .engine_version("16.1")
+            .engine_version("16.9")
             .master_username("admin_user")
             .master_user_password("secret-password-1")
             .database_name("app")
             .enable_http_endpoint(true)
             .send()
             .await;
-        let _ = c
+        created(r, "cluster s3x-aurora");
+        let r = c
             .create_db_instance()
             .db_instance_identifier("s3x-aurora-1")
             .db_cluster_identifier("s3x-aurora")
@@ -797,11 +807,12 @@ pub(crate) mod emulator_tests {
             .db_instance_class("db.r6g.large")
             .send()
             .await;
-        let _ = c
+        created(r, "instance s3x-aurora-1");
+        let r = c
             .create_db_instance()
             .db_instance_identifier("s3x-pg")
             .engine("postgres")
-            .engine_version("16.3")
+            .engine_version("16.9")
             .db_instance_class("db.t3.micro")
             .allocated_storage(20)
             .master_username("pgadmin")
@@ -810,6 +821,7 @@ pub(crate) mod emulator_tests {
             .backup_retention_period(7)
             .send()
             .await;
+        created(r, "instance s3x-pg");
     }
 
     #[tokio::test]
