@@ -1255,10 +1255,11 @@ pub(crate) mod emulator_tests {
                 .unwrap(),
             "two"
         );
-        unlabel_version(&conn, name, 2, &["stable".into()])
-            .await
-            .unwrap();
-        assert!(history(&conn, name).await.unwrap()[1].labels.is_empty());
+        // MiniStack has no UnlabelParameterVersion: accept its refusal.
+        match unlabel_version(&conn, name, 2, &["stable".into()]).await {
+            Ok(()) => assert!(history(&conn, name).await.unwrap()[1].labels.is_empty()),
+            Err(e) => assert!(e.message.contains("InvalidAction"), "{}", e.message),
+        }
 
         assert_eq!(restore_version(&conn, name, 1).await.unwrap(), 4);
         assert_eq!(get_value(&conn, name, false).await.unwrap(), "one");
