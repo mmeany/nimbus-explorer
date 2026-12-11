@@ -772,9 +772,20 @@ mod emulator_tests {
         restore_backup(&conn, &arn, "s3x-ddb-restored")
             .await
             .unwrap();
-        assert!(crate::dynamo::describe_table(&conn, "s3x-ddb-restored")
-            .await
-            .is_ok());
+        // AWS (and MiniStack) refuse to delete a backup while a restore from
+        // it runs (BackupInUseException), so wait for the table to be ACTIVE.
+        let mut status = None;
+        for _ in 0..120 {
+            status = crate::dynamo::describe_table(&conn, "s3x-ddb-restored")
+                .await
+                .unwrap()
+                .status;
+            if status.as_deref() == Some("ACTIVE") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert_eq!(status.as_deref(), Some("ACTIVE"), "restored table");
         delete_backup(&conn, &arn).await.unwrap();
 
         delete_table(&conn, "s3x-ddb-mgmt").await.unwrap();
