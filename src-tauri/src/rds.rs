@@ -35,6 +35,15 @@ pub struct NameStatus {
     pub status: Option<String>,
 }
 
+/// An IAM role associated with a database for a feature (S3 import, Lambda…).
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AssociatedRole {
+    pub arn: String,
+    pub feature: Option<String>,
+    pub status: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DbInstance {
@@ -80,6 +89,9 @@ pub struct DbInstance {
     pub pending_changes: Vec<String>,
     pub read_replica_of: Option<String>,
     pub read_replicas: Vec<String>,
+    /// Enhanced Monitoring's role.
+    pub monitoring_role: Option<String>,
+    pub associated_roles: Vec<AssociatedRole>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -129,6 +141,8 @@ pub struct DbCluster {
     pub created: Option<String>,
     pub latest_restorable_time: Option<String>,
     pub pending_changes: Vec<String>,
+    pub monitoring_role: Option<String>,
+    pub associated_roles: Vec<AssociatedRole>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -257,6 +271,16 @@ pub fn to_instance(d: &aws_sdk_rds::types::DbInstance) -> DbInstance {
             .read_replica_source_db_instance_identifier()
             .map(String::from),
         read_replicas: d.read_replica_db_instance_identifiers().to_vec(),
+        monitoring_role: d.monitoring_role_arn().map(String::from),
+        associated_roles: d
+            .associated_roles()
+            .iter()
+            .map(|r| AssociatedRole {
+                arn: r.role_arn().unwrap_or_default().to_string(),
+                feature: r.feature_name().map(String::from),
+                status: r.status().map(String::from),
+            })
+            .collect(),
     }
 }
 
@@ -324,6 +348,16 @@ pub fn to_cluster(c: &aws_sdk_rds::types::DbCluster) -> DbCluster {
         created: iso(c.cluster_create_time()),
         latest_restorable_time: iso(c.latest_restorable_time()),
         pending_changes: pending,
+        monitoring_role: c.monitoring_role_arn().map(String::from),
+        associated_roles: c
+            .associated_roles()
+            .iter()
+            .map(|r| AssociatedRole {
+                arn: r.role_arn().unwrap_or_default().to_string(),
+                feature: r.feature_name().map(String::from),
+                status: r.status().map(String::from),
+            })
+            .collect(),
     }
 }
 
@@ -740,22 +774,32 @@ pub(crate) mod emulator_tests {
         crate::sqs::emulator_tests::connect().await
     }
 
+    /// Fixture creation may only fail because the resource already exists.
+    fn created<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) {
+        if let Err(e) = r {
+            let text = format!("{e:?}");
+            assert!(text.contains("AlreadyExists"), "creating {what}: {text}");
+        }
+    }
+
     /// Creates (if missing) an Aurora PostgreSQL cluster with one writer, and a
-    /// standalone PostgreSQL instance.
+    /// standalone PostgreSQL instance. 16.9 is offered by AWS and MiniStack
+    /// for both engines (MiniStack checks versions against its own list).
     pub async fn fixtures(conn: &Connection) {
         let c = client(conn);
-        let _ = c
+        let r = c
             .create_db_cluster()
             .db_cluster_identifier("s3x-aurora")
             .engine("aurora-postgresql")
-            .engine_version("16.1")
+            .engine_version("16.9")
             .master_username("admin_user")
             .master_user_password("secret-password-1")
             .database_name("app")
             .enable_http_endpoint(true)
             .send()
             .await;
-        let _ = c
+        created(r, "cluster s3x-aurora");
+        let r = c
             .create_db_instance()
             .db_instance_identifier("s3x-aurora-1")
             .db_cluster_identifier("s3x-aurora")
@@ -763,11 +807,12 @@ pub(crate) mod emulator_tests {
             .db_instance_class("db.r6g.large")
             .send()
             .await;
-        let _ = c
+        created(r, "instance s3x-aurora-1");
+        let r = c
             .create_db_instance()
             .db_instance_identifier("s3x-pg")
             .engine("postgres")
-            .engine_version("16.3")
+            .engine_version("16.9")
             .db_instance_class("db.t3.micro")
             .allocated_storage(20)
             .master_username("pgadmin")
@@ -776,6 +821,7 @@ pub(crate) mod emulator_tests {
             .backup_retention_period(7)
             .send()
             .await;
+        created(r, "instance s3x-pg");
     }
 
     #[tokio::test]

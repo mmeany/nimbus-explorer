@@ -473,14 +473,21 @@ mod emulator_tests {
         create(&conn, "instance", "s3x-pg", "s3x-snap-1")
             .await
             .unwrap();
-        copy(&conn, "instance", "s3x-snap-1", "s3x-snap-copy")
-            .await
-            .unwrap();
+        // MiniStack has no CopyDBSnapshot: accept its refusal.
+        let copied = match copy(&conn, "instance", "s3x-snap-1", "s3x-snap-copy").await {
+            Ok(_) => true,
+            Err(e) => {
+                assert!(e.message.contains("InvalidAction"), "{}", e.message);
+                false
+            }
+        };
         let mine = list(&conn, Some("instance"), Some("s3x-pg")).await.unwrap();
         assert!(mine
             .iter()
             .any(|s| s.id == "s3x-snap-1" && s.db_id == "s3x-pg"));
-        assert!(mine.iter().any(|s| s.id == "s3x-snap-copy"));
+        if copied {
+            assert!(mine.iter().any(|s| s.id == "s3x-snap-copy"));
+        }
 
         create(&conn, "cluster", "s3x-aurora", "s3x-csnap")
             .await
@@ -512,7 +519,9 @@ mod emulator_tests {
             assert!(rds::describe_instance(&conn, "s3x-pg-pitr").await.is_ok());
         }
 
-        delete(&conn, "instance", "s3x-snap-copy").await.unwrap();
+        if copied {
+            delete(&conn, "instance", "s3x-snap-copy").await.unwrap();
+        }
         delete(&conn, "cluster", "s3x-csnap").await.unwrap();
         assert!(!list(&conn, None, None)
             .await

@@ -1043,9 +1043,8 @@ fn build_client(sdk: &SdkConfig, info: &ConnectionInfo, region: &str) -> Client 
 
 #[cfg(test)]
 mod tests {
-    //! Emulator tests. Run with an S3 emulator on localhost:4566, e.g.
-    //! `docker run -p 4566:4566 localstack/localstack`, then:
-    //! `cargo test -- --ignored`
+    //! Emulator tests. Run with MiniStack on localhost:4566 (see CLAUDE.md,
+    //! Commands), then: `cargo test -- --ignored --test-threads=1`
     use super::*;
     use crate::error::ErrorKind;
 

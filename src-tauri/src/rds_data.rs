@@ -528,39 +528,92 @@ mod tests {
 #[cfg(test)]
 mod emulator_tests {
     use super::*;
-    use crate::rds::emulator_tests::connect;
-    use std::io::{Read, Write};
+    use crate::rds::emulator_tests::{connect, fixtures};
 
-    /// Queues a canned ExecuteStatement result in the emulator.
-    fn queue_result(body: &str) {
-        let mut s = std::net::TcpStream::connect("127.0.0.1:4566").unwrap();
-        write!(
-            s,
-            "POST /moto-api/static/rds-data/statement-results HTTP/1.1\r\nHost: motoapi.amazonaws.com\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut resp = String::new();
-        let _ = s.read_to_string(&mut resp);
-        assert!(resp.starts_with("HTTP/1.1 20"), "{resp}");
+    /// The fixture cluster's master credentials as a secret (created once).
+    async fn secret(conn: &Connection) -> String {
+        let c = crate::secrets::client(conn);
+        let name = "s3x-aurora-sql";
+        match c
+            .create_secret()
+            .name(name)
+            .secret_string(r#"{"username":"admin_user","password":"secret-password-1"}"#)
+            .send()
+            .await
+        {
+            Ok(out) => out.arn().unwrap().to_string(),
+            Err(_) => c
+                .describe_secret()
+                .secret_id(name)
+                .send()
+                .await
+                .unwrap()
+                .arn()
+                .unwrap()
+                .to_string(),
+        }
     }
 
+    /// Runs SQL on the fixture cluster's Postgres through the Data API (needs
+    /// MiniStack's full image, which has the PostgreSQL driver).
     #[tokio::test]
     #[ignore]
     async fn executes_statements() {
         let conn = connect().await;
-        queue_result(
-            r#"{"region":"eu-west-2","results":[{"records":[[{"longValue":1},{"stringValue":"Ada"}],[{"longValue":2},{"isNull":true}]],"columnMetadata":[{"name":"id","typeName":"int4"},{"name":"name","typeName":"text"}],"numberOfRecordsUpdated":0}]}"#,
-        );
-        let req = SqlRequest {
+        fixtures(&conn).await;
+        // The Data API needs an available instance in the cluster.
+        let mut status = None;
+        for _ in 0..120 {
+            status = crate::rds::describe_instance(&conn, "s3x-aurora-1")
+                .await
+                .unwrap()
+                .status;
+            if status.as_deref() == Some("available") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert_eq!(status.as_deref(), Some("available"), "s3x-aurora-1");
+
+        let base = SqlRequest {
             cluster_arn: "arn:aws:rds:eu-west-2:000000000000:cluster:s3x-aurora".into(),
-            secret_arn: "arn:aws:secretsmanager:eu-west-2:000000000000:secret:db".into(),
-            database: Some("shop".into()),
-            sql: "select id, name from people;".into(),
+            secret_arn: secret(&conn).await,
+            database: Some("app".into()),
+            sql: String::new(),
             family: "postgres".into(),
             read_only: false,
         };
-        let r = execute(&conn, &req).await.unwrap();
+        let run = |sql: &str, read_only: bool| SqlRequest {
+            sql: sql.into(),
+            read_only,
+            ..base.clone()
+        };
+        execute(&conn, &run("drop table if exists s3x_people", false))
+            .await
+            .unwrap();
+        execute(
+            &conn,
+            &run(
+                "create table s3x_people (id int primary key, name text)",
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+        let ins = execute(
+            &conn,
+            &run("insert into s3x_people values (1, 'Ada'), (2, null)", false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ins.updated, 2);
+
+        let select = "select id, name from s3x_people order by id;";
+        let expected = vec![
+            vec![serde_json::json!(1), serde_json::json!("Ada")],
+            vec![serde_json::json!(2), Value::Null],
+        ];
+        let r = execute(&conn, &run(select, false)).await.unwrap();
         assert_eq!(
             r.columns
                 .iter()
@@ -568,25 +621,38 @@ mod emulator_tests {
                 .collect::<Vec<_>>(),
             ["id", "name"]
         );
-        assert_eq!(
-            r.rows,
-            vec![
-                vec![serde_json::json!(1), serde_json::json!("Ada")],
-                vec![serde_json::json!(2), Value::Null]
-            ]
-        );
+        assert_eq!(r.rows, expected);
         assert!(!r.read_only);
+
+        // Read-only runs: reads work; Postgres refuses writes inside the
+        // READ ONLY transaction, and the rollback leaves the table as it was.
+        let r = execute(&conn, &run(select, true)).await.unwrap();
+        assert!(r.read_only);
+        assert_eq!(r.rows, expected);
+        let e = execute(&conn, &run("insert into s3x_people values (3, 'x')", true))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("read-only"), "{}", e.message);
+        assert_eq!(
+            execute(&conn, &run(select, false)).await.unwrap().rows,
+            expected
+        );
+
         // Refused before reaching the service.
         let bad = SqlRequest {
             sql: "drop table t".into(),
             family: "mysql".into(),
             read_only: true,
-            ..req
+            ..base.clone()
         };
         assert!(execute(&conn, &bad)
             .await
             .unwrap_err()
             .message
             .contains("only SELECT"));
+
+        execute(&conn, &run("drop table s3x_people", false))
+            .await
+            .unwrap();
     }
 }
