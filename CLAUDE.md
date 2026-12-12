@@ -266,9 +266,13 @@ folder-level rename/copy.
   the app doesn't, so `tokio::join!` / `select!` / `#[tokio::main]` compile in
   tests but break the release build.
 - `cd src-tauri && cargo test -- --ignored --test-threads=1`: emulator tests;
-  need an S3 emulator on `localhost:4566` (LocalStack or `moto_server -p 4566`;
-  the Step Functions and ElastiCache tests need MiniStack, which runs state
-  machines and real Valkey / Redis containers)
+  all pass on **MiniStack's full image** on `localhost:4566`, e.g.
+  `docker run -p 127.0.0.1:4566:4566 -v /var/run/docker.sock:/var/run/docker.sock ministackorg/ministack:1.6.1-full`
+  (the full image has the PostgreSQL driver the RDS Data API test needs; the
+  Docker socket lets it start real Valkey / Postgres / ECS containers, which
+  stay running after the tests: remove the `ministack-*` containers, then
+  restart MiniStack for a clean state). Where MiniStack lacks an operation,
+  the test accepts its refusal.
 
 ## Services plan (agreed 2026-10-25; build in this order, stop after each phase)
 

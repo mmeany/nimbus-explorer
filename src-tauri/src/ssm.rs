@@ -1066,7 +1066,7 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod emulator_tests {
-    //! Needs an emulator on localhost:4566 (`moto_server -p 4566` or LocalStack).
+    //! Needs an emulator on localhost:4566 (MiniStack; see CLAUDE.md, Commands).
     use super::*;
     use crate::profiles::ProfileInfo;
 
